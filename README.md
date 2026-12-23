@@ -4,7 +4,9 @@ A Flask web app that uses mouse movements and typing patterns to distinguish hum
 
 ## 🔗 Live Demo
 
-[Open Bot Detection Gateway](https://bot-detection-gateway-production.up.railway.app/)
+[Open Bot Detection Gateway](https://bot-detection-gateway-gwfm.onrender.com/)
+
+> *Hosted on Render's free tier (if the app was idle, the first load may take ~30–50 seconds to wake up).*
 
 ## 🚀 How to Use
 

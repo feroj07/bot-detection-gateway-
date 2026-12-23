@@ -35,10 +35,13 @@ def load_all():
     """(Re)load the trained model and the human/bot averages used on the dashboard."""
     global model, MODEL_NAME, CLIP, HUMAN_AVG, BOT_AVG, SCALE
     model_path = os.path.join(BASE_DIR, "model.joblib")
-    if not os.path.exists(model_path):
-        pipeline.run(verbose=False)
-    bundle = joblib.load(model_path)
-    if list(bundle["features"]) != list(FEATURES):
+    bundle = None
+    if os.path.exists(model_path):
+        try:
+            bundle = joblib.load(model_path)
+        except Exception:
+            bundle = None
+    if bundle is None or list(bundle.get("features", [])) != list(FEATURES):
         pipeline.run(verbose=False)
         bundle = joblib.load(model_path)
     model, MODEL_NAME = bundle["model"], bundle["name"]
