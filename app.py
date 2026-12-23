@@ -3,6 +3,7 @@ Run pipeline.py first (creates model.joblib and dataset.csv), then:  python app.
 """
 import os
 import csv
+import contextlib
 import random
 import re
 import sqlite3
@@ -17,11 +18,11 @@ from flask import (Flask, request, jsonify, render_template_string, redirect,
 import pipeline
 from pipeline import FEATURES, prepare_session, RAW_FILE, real_count
 
-CSV_FILE = "real_sessions.csv"
-DB_FILE = "users.db"
-REPORT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           "Bot_Detection_Mini_Project_Report.docx")
-OLD_USERS_FILE = "users.json"      # imported once if it exists
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CSV_FILE = os.path.join(BASE_DIR, "real_sessions.csv")
+DB_FILE = os.path.join(BASE_DIR, "users.db")
+REPORT_FILE = os.path.join(BASE_DIR, "Bot_Detection_Mini_Project_Report.docx")
+OLD_USERS_FILE = os.path.join(BASE_DIR, "users.json")      # imported once if it exists
 DEMO_USERS = {"demo": "Demo@123", "admin": "Admin@123"}      # created on first run
 app = Flask(__name__)
 attempts, store = [], {}
@@ -33,26 +34,40 @@ HUMAN_AVG, BOT_AVG, SCALE = {}, {}, {}
 def load_all():
     """(Re)load the trained model and the human/bot averages used on the dashboard."""
     global model, MODEL_NAME, CLIP, HUMAN_AVG, BOT_AVG, SCALE
-    bundle = joblib.load("model.joblib")
+    model_path = os.path.join(BASE_DIR, "model.joblib")
+    if not os.path.exists(model_path):
+        pipeline.run(verbose=False)
+    bundle = joblib.load(model_path)
     if list(bundle["features"]) != list(FEATURES):
-        raise SystemExit("model.joblib is from an older version. "
-                         "Run  python pipeline.py  once, then start the app again.")
+        pipeline.run(verbose=False)
+        bundle = joblib.load(model_path)
     model, MODEL_NAME = bundle["model"], bundle["name"]
     CLIP = bundle.get("clip")          # outlier caps learned during cleaning
-    if os.path.exists("dataset.csv"):
-        d = pd.read_csv("dataset.csv")
-        HUMAN_AVG = d[d.label == 0][FEATURES].mean().to_dict()
-        BOT_AVG = d[d.label == 1][FEATURES].mean().to_dict()
-        SCALE = d[FEATURES].std().replace(0, 1).to_dict()
+    if "human_avg" in bundle and "bot_avg" in bundle:
+        HUMAN_AVG = bundle["human_avg"]
+        BOT_AVG = bundle["bot_avg"]
+        SCALE = bundle.get("scale", {})
+    else:
+        dataset_path = os.path.join(BASE_DIR, "dataset.csv")
+        if os.path.exists(dataset_path):
+            d = pd.read_csv(dataset_path)
+            HUMAN_AVG = d[d.label == 0][FEATURES].mean().to_dict()
+            BOT_AVG = d[d.label == 1][FEATURES].mean().to_dict()
+            SCALE = d[FEATURES].std().replace(0, 1).to_dict()
 
 
 load_all()
 
 
+@contextlib.contextmanager
 def db():
     conn = sqlite3.connect(DB_FILE)
     conn.row_factory = sqlite3.Row
-    return conn
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def init_db():
@@ -198,6 +213,7 @@ def analyse(raw, sig):
         x = pd.DataFrame([feats], columns=FEATURES)
         if CLIP:                                       # same outlier caps as in training
             x = x.clip(lower=pd.Series(CLIP["low"]), upper=pd.Series(CLIP["high"]), axis=1)
+        x = x.fillna(0.0)
         model_risk = float(model.predict_proba(x)[0, 1])
     return m, downs, ups, feats, model_risk, rule_risk, checks
 
@@ -720,7 +736,7 @@ def index():
 
 @app.route("/score", methods=["POST"])
 def score():
-    d = request.get_json()
+    d = request.get_json() or {}
     raw = {k: d.get(k, []) for k in ("moves", "keys", "clicks", "scrolls")}
     sig = d.get("signals", {}) or {}
     m, downs, ups, feats, model_risk, rule_risk, checks = analyse(raw, sig)
@@ -780,8 +796,9 @@ def challenge(rid):
     if r["challenge"]:
         return jsonify(done=True)
     try:
-        ok = int(str(request.get_json().get("answer", "")).strip()) == r["ans"]
-    except ValueError:
+        ans_val = (request.get_json() or {}).get("answer", "")
+        ok = int(str(ans_val).strip()) == r["ans"]
+    except (ValueError, TypeError, AttributeError):
         ok = False
     r["tries"] += 1
     if ok:
@@ -901,8 +918,10 @@ def history():
 
 @app.route("/data")
 def data():
-    res = pd.read_csv("results.csv") if os.path.exists("results.csv") else pd.DataFrame()
-    cl = pd.read_csv("cleaning_report.csv") if os.path.exists("cleaning_report.csv") else pd.DataFrame()
+    results_path = os.path.join(BASE_DIR, "results.csv")
+    cleaning_path = os.path.join(BASE_DIR, "cleaning_report.csv")
+    res = pd.read_csv(results_path) if os.path.exists(results_path) else pd.DataFrame()
+    cl = pd.read_csv(cleaning_path) if os.path.exists(cleaning_path) else pd.DataFrame()
     return render_template_string(DATA, n_real=real_count(), model_name=MODEL_NAME,
                                   cols=list(res.columns), rows=res.to_dict("records"),
                                   clean_rows=cl.to_dict("records"))
@@ -945,4 +964,5 @@ def retrain():
 
 
 if __name__ == "__main__":
-    app.run(debug=False)
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=False)

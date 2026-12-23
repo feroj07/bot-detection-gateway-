@@ -20,7 +20,8 @@ from sklearn.metrics import (accuracy_score, precision_score, recall_score,
                              roc_curve, ConfusionMatrixDisplay)
 
 rng = np.random.default_rng(42)
-RAW_FILE = "real_raw.jsonl"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+RAW_FILE = os.path.join(BASE_DIR, "real_raw.jsonl")
 
 FEATURES = ["duration", "n_points", "path_length", "straightness",
             "mean_speed", "std_speed", "max_speed", "speed_cv",
@@ -293,7 +294,11 @@ def run(verbose=True):
     sim, rep1 = clean_data(sim, "simulated", log)
     real, rep2 = clean_data(real, "real", log) if len(real) else (real, [])
     report = rep1 + rep2
-    pd.concat([sim, real], ignore_index=True).to_csv("dataset.csv", index=False)
+    dataset_all = pd.concat([sim, real], ignore_index=True)
+    dataset_all.to_csv(os.path.join(BASE_DIR, "dataset.csv"), index=False)
+    human_avg = dataset_all[dataset_all.label == 0][FEATURES].mean().to_dict()
+    bot_avg = dataset_all[dataset_all.label == 1][FEATURES].mean().to_dict()
+    scale = dataset_all[FEATURES].std().replace(0, 1).to_dict()
 
     sim_tr, sim_te = train_test_split(sim, test_size=0.25, stratify=sim["label"],
                                       random_state=42)
@@ -314,7 +319,8 @@ def run(verbose=True):
     train, sim_te, real_te = train.copy(), sim_te.copy(), real_te.copy()
     for d in (train, sim_te, real_te):
         d[FEATURES] = d[FEATURES].clip(lower=low, upper=high, axis=1)
-    pd.DataFrame(report, columns=["Source", "Step", "Count"]).to_csv("cleaning_report.csv", index=False)
+    pd.DataFrame(report, columns=["Source", "Step", "Count"]).to_csv(
+        os.path.join(BASE_DIR, "cleaning_report.csv"), index=False)
     labels = ["Duplicates removed", "Missing values filled", "Empty sessions removed", "Outliers capped"]
     vals = [sum(c for s_, st, c in report if st.startswith(k)) for k in
             ("Duplicate", "Missing", "Empty", "Outlier")]
@@ -322,7 +328,7 @@ def run(verbose=True):
     plt.xticks(rotation=20, ha="right"); plt.ylabel("Count"); plt.title("Data cleaning summary")
     for i, v_ in enumerate(vals):
         plt.text(i, v_, str(v_), ha="center", va="bottom")
-    plt.tight_layout(); plt.savefig("cleaning_summary.png", dpi=150); plt.close()
+    plt.tight_layout(); plt.savefig(os.path.join(BASE_DIR, "cleaning_summary.png"), dpi=150); plt.close()
     Xtr, ytr = train[FEATURES], train["label"]
     Xte, yte, ttest = sim_te[FEATURES], sim_te["label"], sim_te["type"]
 
@@ -350,7 +356,7 @@ def run(verbose=True):
             "False Positive Rate": fp / (fp + tn),
         })
     res = pd.DataFrame(results).round(4)
-    res.to_csv("results.csv", index=False)
+    res.to_csv(os.path.join(BASE_DIR, "results.csv"), index=False)
     log(f"\n=== Results (simulated test set, {len(Xte)} sessions, {len(FEATURES)} features) ===")
     log(res.to_string(index=False))
 
@@ -374,7 +380,9 @@ def run(verbose=True):
             log(f"{name:>20}: {flagged} of {len(real_te)} real humans wrongly flagged as bot")
 
     joblib.dump({"model": best, "features": FEATURES, "name": best_name,
-                 "clip": {"low": low.to_dict(), "high": high.to_dict()}}, "model.joblib")
+                 "clip": {"low": low.to_dict(), "high": high.to_dict()},
+                 "human_avg": human_avg, "bot_avg": bot_avg, "scale": scale},
+                os.path.join(BASE_DIR, "model.joblib"))
 
     plt.figure(figsize=(6, 5))
     for name, p in probs.items():
@@ -382,18 +390,18 @@ def run(verbose=True):
         plt.plot(fpr, tpr, label=f"{name} (AUC={roc_auc_score(yte, p):.3f})")
     plt.plot([0, 1], [0, 1], "k--"); plt.xlabel("False Positive Rate")
     plt.ylabel("True Positive Rate"); plt.title("ROC Curves"); plt.legend()
-    plt.tight_layout(); plt.savefig("roc_curves.png", dpi=150); plt.close()
+    plt.tight_layout(); plt.savefig(os.path.join(BASE_DIR, "roc_curves.png"), dpi=150); plt.close()
 
     ConfusionMatrixDisplay.from_predictions(
         yte, pred_best, display_labels=["Human", "Bot"], cmap="Blues")
     plt.title(f"Confusion Matrix - {best_name}")
-    plt.tight_layout(); plt.savefig("confusion_matrix.png", dpi=150); plt.close()
+    plt.tight_layout(); plt.savefig(os.path.join(BASE_DIR, "confusion_matrix.png"), dpi=150); plt.close()
 
     rf = models["Random Forest"]
     imp = pd.Series(rf.feature_importances_, index=FEATURES).sort_values()
     plt.figure(figsize=(7, 8)); imp.plot.barh()
     plt.title("Feature Importance (Random Forest)")
-    plt.tight_layout(); plt.savefig("feature_importance.png", dpi=150); plt.close()
+    plt.tight_layout(); plt.savefig(os.path.join(BASE_DIR, "feature_importance.png"), dpi=150); plt.close()
     log("\nSaved: model.joblib, results.csv, dataset.csv, roc_curves.png, "
         "confusion_matrix.png, feature_importance.png, cleaning_report.csv, cleaning_summary.png")
     return {"cleaning": report, "best": best_name, "results": res, "real_total": len(real),
